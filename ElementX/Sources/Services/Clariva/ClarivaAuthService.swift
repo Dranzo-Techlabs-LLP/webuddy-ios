@@ -56,7 +56,7 @@ protocol ClarivaAuthServiceProtocol {
     func isGoogleAccount(matrixUserID: String) async -> Bool?
     /// Exactly one proof is required: `password` for an email account, or a fresh `googleIDToken` /
     /// `appleIDToken` for an account without a password (made with Google or Apple).
-    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError>
+    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, appleAuthorizationCode: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError>
 }
 
 /// Clariva account sign-up / sign-in. Mirrors Android's `ClarivaAuthService`.
@@ -221,15 +221,16 @@ final class ClarivaAuthService: ClarivaAuthServiceProtocol {
         }
     }
 
-    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError> {
+    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, appleAuthorizationCode: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError> {
         do {
             let response = try await api.deactivate(ClarivaDeactivateRequest(matrixUserId: matrixUserID,
                                                                               password: password,
                                                                               googleIdToken: googleIDToken,
                                                                               appleIdToken: appleIDToken,
+                                                                              appleAuthorizationCode: appleAuthorizationCode,
                                                                               eraseData: eraseData))
             guard response.deactivated == true else {
-                return .failure(ClarivaAuthError(message: "Could not deactivate the account. Please try again."))
+                return .failure(ClarivaAuthError(message: "Could not delete the account. Please try again."))
             }
             return .success(())
         } catch ClarivaAuthAPIError.http(let status, let body) {
@@ -295,9 +296,9 @@ final class ClarivaAuthService: ClarivaAuthServiceProtocol {
         case 401:
             return "Could not verify your identity. Please try again."
         case 400:
-            return "Please re-authorise before deactivating."
+            return "Please re-authorise before deleting your account."
         default:
-            return "Could not deactivate the account (error \(status))."
+            return "Could not delete the account (error \(status))."
         }
     }
 
@@ -323,7 +324,8 @@ final class ClarivaAuthService: ClarivaAuthServiceProtocol {
 
 /// What a Sign in with Apple attempt produced, built from `SignInWithAppleButton`'s completion.
 enum ClarivaAppleSignInResult: Equatable {
-    case success(identityToken: String, name: String?)
+    /// `authorizationCode` is single-use and expires after five minutes.
+    case success(identityToken: String, name: String?, authorizationCode: String?)
     case cancelled
     case failure(message: String)
 
@@ -343,7 +345,9 @@ enum ClarivaAppleSignInResult: Equatable {
             let name = credential.fullName
                 .map { PersonNameComponentsFormatter.localizedString(from: $0, style: .default) }?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            self = .success(identityToken: identityToken, name: name?.isEmpty == false ? name : nil)
+            self = .success(identityToken: identityToken,
+                            name: name?.isEmpty == false ? name : nil,
+                            authorizationCode: credential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) })
         case .failure(let error):
             if (error as? ASAuthorizationError)?.code == .canceled {
                 self = .cancelled

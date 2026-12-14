@@ -91,8 +91,9 @@ targets:
           INSendMessageIntent,
           INStartCallIntent,
         ]
-        NSCameraUsageDescription: To take pictures or videos and send them as a message $(APP_DISPLAY_NAME) needs access to the camera.
-        NSMicrophoneUsageDescription: To record and send messages with audio, $(APP_DISPLAY_NAME) needs to access the microphone.
+        NSCameraUsageDescription: $(APP_DISPLAY_NAME) needs access to the camera for video calls, and to take pictures or videos you send as messages.
+        NSSupportsLiveActivities: true
+        NSMicrophoneUsageDescription: $(APP_DISPLAY_NAME) needs access to the microphone for voice and video calls, and to record voice messages.
         NSPhotoLibraryAddUsageDescription: This lets you save images and videos to your photo library.
         NSLocationWhenInUseUsageDescription: Grant location access so that $(APP_DISPLAY_NAME) can share your location.
         NSFaceIDUsageDescription: Face ID is used to access your app.
@@ -239,6 +240,7 @@ targets:
     dependencies:
     - target: NSE
     - target: ShareExtension
+    - target: CallActivity
     - target: MatrixRustSDKMocks
     - package: MatrixRustSDK
       embed: true

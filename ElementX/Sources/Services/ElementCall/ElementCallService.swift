@@ -49,6 +49,10 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
     }
     
     private var endUnansweredCallTask: Task<Void, Never>?
+    /// Clariva: whether the ringing room's call has started. The Wallet API rings as soon as the
+    /// caller taps, so a call that never starts means the caller gave up early.
+    private var incomingRoomCallStarted = false
+    private var endAbandonedCallTask: Task<Void, Never>?
     
     /// Clariva: whether the ringing call (`incomingCallID`) is a video call, as chosen by the caller.
     /// Kept outside `CallID` as updating `incomingCallID` restarts its observation.
@@ -71,6 +75,11 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
     }
     
     private var declineListenerHandle: TaskHandle?
+    
+    /// Clariva: this device's PushKit token (hex), registered with the Wallet API for the signed-in
+    /// account so that incoming calls ring while Clariva isn't running.
+    private var voipToken: String?
+    private var registeredVoIPToken: (token: String, userID: String)?
     
     init(callProvider: CXProviderProtocol? = nil,
          timeProvider: TimeProvider? = nil,
@@ -113,6 +122,22 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
     
     func setClientProxy(_ clientProxy: any ClientProxyProtocol) {
         self.clientProxy = clientProxy
+        registerVoIPTokenIfPossible()
+    }
+    
+    func unregisterVoIPToken() async {
+        // Also when the registration is still in flight or failed: the server may have the token anyway.
+        guard let token = registeredVoIPToken?.token ?? voipToken,
+              let userID = registeredVoIPToken?.userID ?? clientProxy?.userID,
+              let accessToken = MatrixSessionAccessToken.forUser(userID) else {
+            return
+        }
+        do {
+            try await WalletAPIClient().unregisterVoIPToken(token, accessToken: accessToken)
+            registeredVoIPToken = nil
+        } catch {
+            MXLog.warning("Failed unregistering the VoIP token: \(error)")
+        }
     }
     
     func setupCallSession(roomID: String, roomDisplayName: String) async {
@@ -171,42 +196,77 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
 
     // MARK: - PKPushRegistryDelegate
     
-    func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) { }
+    func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
+        voipToken = pushCredentials.token.map { String(format: "%02x", $0) }.joined()
+        registerVoIPTokenIfPossible()
+    }
     
+    func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+        voipToken = nil
+        registeredVoIPToken = nil
+    }
+    
+    /// Two sources: the NSE forwarding a Matrix ring (`reportNewIncomingVoIPPushPayload`), and Clariva's
+    /// Wallet API ringing this device directly through APNs while the app isn't running.
     func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
-        guard let roomID = payload.dictionaryPayload[ElementCallServiceNotificationKey.roomID.rawValue] as? String else {
-            MXLog.error("Something went wrong, missing room identifier for incoming voip call: \(payload)")
-            return
-        }
-        
-        guard let rtcNotificationID = payload.dictionaryPayload[ElementCallServiceNotificationKey.rtcNotifyEventID.rawValue] as? String else {
-            MXLog.error("Something went wrong, missing rtc notification event identifier for incoming voip call: \(payload)")
-            return
-        }
-        
-        guard ongoingCallID?.roomID != roomID else {
-            MXLog.warning("Call already ongoing for room \(roomID), ignoring incoming push")
-            return
-        }
-        
-        let callID = CallID(callKitID: UUID(), roomID: roomID, rtcNotificationID: rtcNotificationID)
-        incomingCallID = callID
-        
-        guard let expirationDate = (payload.dictionaryPayload[ElementCallServiceNotificationKey.expirationDate.rawValue] as? Date) else {
-            MXLog.error("Something went wrong, missing expiration timestamp for incoming voip call: \(payload)")
-            return
-        }
-        
+        let dictionary = payload.dictionaryPayload
+        let roomID = dictionary[ElementCallServiceNotificationKey.roomID.rawValue] as? String
+        let roomDisplayName = dictionary[ElementCallServiceNotificationKey.roomDisplayName.rawValue] as? String
+        // Only a Matrix ring has an event to decline. The Wallet API's ring is cancelled by the
+        // caller leaving the call, which `observeIncomingCall` watches for.
+        let rtcNotificationID = dictionary[ElementCallServiceNotificationKey.rtcNotifyEventID.rawValue] as? String
+        // A Date from the NSE; epoch milliseconds from the Wallet API's JSON.
+        let expirationDate = (dictionary[ElementCallServiceNotificationKey.expirationDate.rawValue] as? Date)
+            ?? (dictionary[ElementCallServiceNotificationKey.expirationDate.rawValue] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
         let nowDate = timeProvider.now()
         
-        guard nowDate < expirationDate else {
-            MXLog.warning("Call expired for room \(roomID), ignoring incoming push")
+        // iOS stops delivering VoIP pushes to an app that doesn't report every one of them as a call,
+        // so a push that shouldn't ring is still reported, then ended straight away.
+        let reasonNotToRing: String? = if let roomID {
+            if ongoingCallID?.roomID == roomID {
+                "a call is already ongoing in this room"
+            } else if let incomingCallID, incomingCallID.roomID == roomID {
+                "this room is already ringing"
+            } else if expirationDate.map({ nowDate >= $0 }) ?? true {
+                "the call has expired"
+            } else {
+                nil
+            }
+        } else {
+            "the push has no room"
+        }
+        
+        // The Matrix ring of a call the Wallet API already rang for: keep its event, needed to decline.
+        if let incomingCallID, incomingCallID.roomID == roomID, incomingCallID.rtcNotificationID == nil, let rtcNotificationID {
+            self.incomingCallID = CallID(callKitID: incomingCallID.callKitID, roomID: incomingCallID.roomID, rtcNotificationID: rtcNotificationID)
+        }
+        
+        if let reasonNotToRing {
+            MXLog.warning("Not ringing for an incoming call push: \(reasonNotToRing)")
+            reportEndedIncomingCall(callerName: roomDisplayName, completion: completion)
             return
+        }
+        
+        guard let roomID, let expirationDate else { return }
+        
+        let callID = CallID(callKitID: UUID(), roomID: roomID, rtcNotificationID: rtcNotificationID)
+        incomingRoomCallStarted = false
+        incomingCallID = callID
+        
+        if rtcNotificationID == nil {
+            endAbandonedCallTask = Task { [weak self] in
+                try? await self?.timeProvider.clock.sleep(for: .seconds(20))
+                guard let self, !Task.isCancelled,
+                      let incomingCallID, incomingCallID.callKitID == callID.callKitID,
+                      !incomingRoomCallStarted else {
+                    return
+                }
+                MXLog.info("The call never started, the caller hung up before it connected")
+                reportEndedCall(incomingCallID: incomingCallID, reason: .remoteEnded)
+            }
         }
         
         let ringDuration: Duration = .seconds(min(expirationDate.timeIntervalSince1970 - nowDate.timeIntervalSince1970, 90))
-        
-        let roomDisplayName = payload.dictionaryPayload[ElementCallServiceNotificationKey.roomDisplayName.rawValue] as? String
         
         // Clariva (Android a5f032a3bb/f825b91c6d): the NSE resolves the caller's voice/video choice
         // from the Wallet API. When it couldn't, ring as voice (the privacy-safe default: answering
@@ -242,7 +302,7 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
             }
             
             if let incomingCallID, incomingCallID.callKitID == callID.callKitID {
-                callProvider.reportCall(with: incomingCallID.callKitID, endedAt: nil, reason: .unanswered)
+                reportEndedCall(incomingCallID: incomingCallID, reason: .unanswered)
             }
         }
     }
@@ -284,21 +344,29 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         
         // First fullfill the action
         action.fulfill()
+        endAbandonedCallTask?.cancel()
+        
+        // Clariva: the Wallet API rings as soon as the caller taps, so the call may not exist yet.
+        // Joining then would start a second call (and ring the caller) instead of joining theirs.
+        let waitsForTheCall = incomingCallID.rtcNotificationID == nil && !incomingRoomCallStarted
         
         // And delay ending the call so that the app has enough time
-        // to get deeplinked into
+        // to get deeplinked into. Clariva: half a second is enough, and joins the call sooner.
         let isVideo = incomingCallIsVideo
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             // Then end the and call rely on `setupCallSession` to create a new one
             provider.reportCall(with: incomingCallID.callKitID, endedAt: nil, reason: .remoteEnded)
-            
-            // Clariva: answer a voice call with the camera off (DM voice intent). Unknown → voice.
-            MainActor.assumeIsolated {
-                CallMediaChoiceStore.shared.setStartWithVideoMuted(!isVideo, for: incomingCallID.roomID)
-            }
-            
-            self.actionsSubject.send(.startCall(roomID: incomingCallID.roomID))
             self.endUnansweredCallTask?.cancel()
+            
+            Task { @MainActor in
+                if waitsForTheCall {
+                    await self.waitForIncomingRoomCall()
+                }
+                
+                // Clariva: answer a voice call with the camera off (DM voice intent). Unknown → voice.
+                CallMediaChoiceStore.shared.setStartWithVideoMuted(!isVideo, for: incomingCallID.roomID)
+                self.actionsSubject.send(.startCall(roomID: incomingCallID.roomID))
+            }
         }
     }
     
@@ -325,6 +393,9 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
             Task {
                 await sendDeclineCallEvent(incomingCallID)
             }
+            endUnansweredCallTask?.cancel()
+            endAbandonedCallTask?.cancel()
+            self.incomingCallID = nil
         }
         
         tearDownCallSession(sendEndCallAction: false)
@@ -334,6 +405,50 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
     }
     
     // MARK: - Private
+    
+    /// Waits, at most 10 seconds, for the ringing room's call to start (see `incomingRoomCallStarted`).
+    private func waitForIncomingRoomCall() async {
+        for _ in 0..<40 where !incomingRoomCallStarted {
+            try? await timeProvider.clock.sleep(for: .milliseconds(250))
+        }
+    }
+    
+    /// Reports a call that ends straight away, so that iOS counts a VoIP push as handled.
+    private func reportEndedIncomingCall(callerName: String?, completion: @escaping () -> Void) {
+        let callKitID = UUID()
+        let update = CXCallUpdate()
+        update.localizedCallerName = callerName
+        callProvider.reportNewIncomingCall(with: callKitID, update: update) { [weak self] _ in
+            self?.callProvider.reportCall(with: callKitID, endedAt: nil, reason: .failed)
+            completion()
+        }
+    }
+    
+    private func registerVoIPTokenIfPossible() {
+        guard let voipToken, let userID = clientProxy?.userID else { return }
+        guard registeredVoIPToken?.token != voipToken || registeredVoIPToken?.userID != userID else { return }
+        guard let accessToken = MatrixSessionAccessToken.forUser(userID) else {
+            MXLog.warning("No access token to register the VoIP token with.")
+            return
+        }
+        
+        #if DEBUG
+        let environment = "sandbox"
+        #else
+        let environment = "production"
+        #endif
+        
+        registeredVoIPToken = (voipToken, userID)
+        Task { [weak self] in
+            do {
+                try await WalletAPIClient().registerVoIPToken(voipToken, environment: environment, accessToken: accessToken)
+                MXLog.info("Registered the VoIP token for incoming calls.")
+            } catch {
+                MXLog.error("Failed registering the VoIP token: \(error)")
+                self?.registeredVoIPToken = nil
+            }
+        }
+    }
     
     /// Fallback for pushes without the call type (e.g. the NSE lookup failed): the call was reported
     /// as voice, so look the type up again and upgrade the ringing call if it's a video call.
@@ -423,6 +538,9 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
             .infoPublisher
             .compactMap { ($0.hasRoomCall, $0.activeRoomCallParticipants) }
             .removeDuplicates { $0 == $1 }
+            .handleEvents(receiveOutput: { [weak self] hasRoomCall, _ in
+                if hasRoomCall { self?.incomingRoomCallStarted = true }
+            })
             .drop { hasRoomCall, _ in
                 // Filter all updates before hasRoomCall becomes `true`. Then we can correctly
                 // detect its change to `false` to stop ringing when the caller hangs up.
@@ -473,6 +591,11 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         declineListenerHandle?.cancel()
         declineListenerHandle = nil
         endUnansweredCallTask?.cancel()
+        endAbandonedCallTask?.cancel()
         callProvider.reportCall(with: incomingCallID.callKitID, endedAt: nil, reason: reason)
+        // So that the next call in this room rings again.
+        if self.incomingCallID == incomingCallID {
+            self.incomingCallID = nil
+        }
     }
 }

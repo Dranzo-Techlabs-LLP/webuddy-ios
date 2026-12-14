@@ -15,10 +15,11 @@ enum DeactivateAccountScreenViewModelAction {
 
 struct DeactivateAccountScreenViewState: BindableState {
     let info: AttributedString
-    let infoPoint1: AttributedString
-    let infoPoint2 = AttributedString(L10n.screenDeactivateAccountListItem2)
-    let infoPoint3 = AttributedString(L10n.screenDeactivateAccountListItem3)
-    let infoPoint4 = AttributedString(L10n.screenDeactivateAccountListItem4)
+    /// Clariva: upstream's wording describes a deactivation, but here the account is really deleted.
+    let infoPoints = [AttributedString("Delete your profile, your sign-in details and any saved bank details."),
+                      AttributedString("Sign you out on every device and remove you from all chats."),
+                      AttributedString("Close your wallet. Use any remaining credits and finish open sessions first.")]
+    let retentionNotice = "People you chatted with keep the messages you already sent them. We keep payment and tax records only for as long as the law requires."
     
     /// Clariva: whether the account re-authenticates with Google (no password) rather than a password.
     /// nil while loading or when the API couldn't tell, in which case deactivation isn't possible.
@@ -47,23 +48,16 @@ struct DeactivateAccountScreenViewState: BindableState {
     
     init() {
         let boldPlaceholder = "{bold}"
-        var attributedString = AttributedString(L10n.screenDeactivateAccountDescription(boldPlaceholder))
-        var boldString = AttributedString(L10n.screenDeactivateAccountDescriptionBoldPart)
+        var attributedString = AttributedString("Deleting your account is \(boldPlaceholder) and can't be undone. It will:")
+        var boldString = AttributedString("permanent")
         boldString.bold()
         attributedString.replace(boldPlaceholder, with: boldString)
         info = attributedString
-        
-        attributedString = AttributedString(L10n.screenDeactivateAccountListItem1(boldPlaceholder))
-        boldString = AttributedString(L10n.screenDeactivateAccountListItem1BoldPart)
-        boldString.bold()
-        attributedString.replace(boldPlaceholder, with: boldString)
-        infoPoint1 = attributedString
     }
 }
 
 struct DeactivateAccountScreenViewStateBindings {
     var password = ""
-    var eraseData = false
     var alertInfo: AlertInfo<DeactivateAccountScreenAlert>?
 }
 

@@ -17,7 +17,6 @@ struct DeactivateAccountScreen: View {
     var body: some View {
         Form {
             infoSection
-            eraseDataSection
             
             // Clariva: Google accounts have no password, they re-authorise with Google instead.
             if context.viewState.isGoogleAccount == true {
@@ -28,7 +27,7 @@ struct DeactivateAccountScreen: View {
         }
         .compoundList()
         .safeAreaInset(edge: .bottom) {
-            Button(L10n.actionDeactivateAccount, role: .destructive) {
+            Button("Delete account", role: .destructive) {
                 context.send(viewAction: .deactivate)
             }
             .buttonStyle(.compound(.primary))
@@ -36,7 +35,7 @@ struct DeactivateAccountScreen: View {
             .padding(16)
             .background(Color.compound.bgSubtleSecondaryLevel0.ignoresSafeArea())
         }
-        .navigationTitle(L10n.screenDeactivateAccountTitle)
+        .navigationTitle("Delete account")
         .navigationBarTitleDisplayMode(.inline)
         .alert(item: $context.alertInfo)
         .introspect(.window, on: .supportedVersions) { window in
@@ -50,11 +49,12 @@ struct DeactivateAccountScreen: View {
                 Text(context.viewState.info)
                 
                 VStack(alignment: .leading, spacing: 8) {
-                    InfoItem(title: context.viewState.infoPoint1)
-                    InfoItem(title: context.viewState.infoPoint2)
-                    InfoItem(title: context.viewState.infoPoint3)
-                    InfoItem(title: context.viewState.infoPoint4, isSuccess: true)
+                    ForEach(context.viewState.infoPoints, id: \.self) { infoPoint in
+                        InfoItem(title: infoPoint)
+                    }
                 }
+                
+                Text(context.viewState.retentionNotice)
             }
             .foregroundColor(.compound.textSecondary)
             .font(.compound.bodyMD)
@@ -65,21 +65,11 @@ struct DeactivateAccountScreen: View {
         })
     }
     
-    private var eraseDataSection: some View {
-        Section {
-            ListRow(label: .plain(title: L10n.screenDeactivateAccountDeleteAllMessages),
-                    kind: .toggle($context.eraseData))
-        } footer: {
-            Text(L10n.screenDeactivateAccountDeleteAllMessagesNotice)
-                .compoundListSectionFooter()
-        }
-    }
-    
     private var googleSection: some View {
         Section {
             if context.viewState.hasGoogleToken {
                 ListRow(kind: .custom {
-                    Text("Authorised with \(context.viewState.authorizedProvider). You can now deactivate.")
+                    Text("Authorised with \(context.viewState.authorizedProvider). You can now delete your account.")
                         .font(.compound.bodyMD)
                         .foregroundColor(.compound.textSuccessPrimary)
                         .padding(.horizontal, ListRowPadding.horizontal)
@@ -121,16 +111,15 @@ struct DeactivateAccountScreen: View {
 
 private struct InfoItem: View {
     let title: AttributedString
-    var isSuccess = false
     
     var body: some View {
         Label {
             Text(title).padding(.vertical, 1)
         } icon: {
-            CompoundIcon(isSuccess ? \.check : \.close,
+            CompoundIcon(\.close,
                          size: .small,
                          relativeTo: .compound.bodyMD)
-                .foregroundStyle(isSuccess ? .compound.iconSuccessPrimary : .compound.iconCriticalPrimary)
+                .foregroundStyle(.compound.iconCriticalPrimary)
         }
         .labelStyle(.custom(spacing: 8, alignment: .top))
     }
@@ -179,7 +168,7 @@ private final class PreviewClarivaAuthService: ClarivaAuthServiceProtocol {
     
     func isGoogleAccount(matrixUserID: String) async -> Bool? { false }
     
-    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError> {
+    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, appleAuthorizationCode: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError> {
         .success(())
     }
     

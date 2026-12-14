@@ -1,0 +1,41 @@
+//
+// Copyright 2026 Element Creations Ltd.
+//
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial.
+// Please see LICENSE files in the repository root for full details.
+//
+
+import XCTest
+
+@testable import ElementX
+
+/// Only what doesn't need a real call: the simulator has no earpiece and WebKit isn't capturing.
+@MainActor
+class CallAudioRouterTests: XCTestCase {
+    func testVoiceCallsDefaultToTheEarpieceAndVideoCallsToTheSpeaker() {
+        XCTAssertEqual(CallAudioRouter(isVideoCall: false).defaultDeviceID, CallAudioRouter.earpieceID)
+        XCTAssertEqual(CallAudioRouter(isVideoCall: true).defaultDeviceID, CallAudioRouter.speakerID)
+    }
+    
+    /// Element Call adds its virtual earpiece only when a device is marked `forEarpiece`.
+    func testElementCallIsOfferedTheSpeakerAndEarpiece() throws {
+        let devices = CallAudioRouter(isVideoCall: false).availableDevices
+        XCTAssertEqual(devices.last, .init(id: CallAudioRouter.speakerID, name: "Speaker", isSpeaker: true, forEarpiece: true))
+        
+        let json = try XCTUnwrap(String(data: JSONEncoder().encode(devices.last), encoding: .utf8))
+        XCTAssertTrue(json.contains("\"forEarpiece\":true"))
+        XCTAssertTrue(json.contains("\"isSpeaker\":true"))
+    }
+    
+    func testStoppingTurnsOffTheProximitySensorAndIgnoresLaterChoices() {
+        var proximity: [Bool] = []
+        let router = CallAudioRouter(isVideoCall: false) { proximity.append($0) }
+        
+        router.stop()
+        router.select(CallAudioRouter.speakerID)
+        
+        XCTAssertEqual(proximity, [false])
+        XCTAssertNil(router.selectedID)
+        XCTAssertFalse(router.handleRouteChange(reason: .newDeviceAvailable))
+    }
+}

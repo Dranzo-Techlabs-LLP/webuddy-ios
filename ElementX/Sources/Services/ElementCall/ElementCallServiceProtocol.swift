@@ -28,4 +28,7 @@ protocol ElementCallServiceProtocol {
     func tearDownCallSession()
     
     func setAudioEnabled(_ enabled: Bool, roomID: String)
+    
+    /// Clariva: stops the Wallet API ringing this device for the signed-out account.
+    func unregisterVoIPToken() async
 }

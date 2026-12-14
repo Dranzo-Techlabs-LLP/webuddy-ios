@@ -29,21 +29,12 @@ class DeactivateAccountScreenViewModelTests: XCTestCase {
     }
     
     func testDeactivate() async throws {
-        try await validateDeactivate(erasingData: false)
-    }
-    
-    func testDeactivateAndErase() async throws {
-        try await validateDeactivate(erasingData: true)
-    }
-    
-    func validateDeactivate(erasingData shouldErase: Bool) async throws {
         let enteredPassword = UUID().uuidString
         
         // Wait for the re-authentication method (password) to be loaded.
         let deferredMethod = deferFulfillment(context.observe(\.viewState.isGoogleAccount)) { $0 == false }
         try await deferredMethod.fulfill()
         
-        context.eraseData = shouldErase
         context.password = enteredPassword
         
         XCTAssertNil(context.alertInfo)
@@ -67,7 +58,7 @@ class DeactivateAccountScreenViewModelTests: XCTestCase {
         XCTAssertEqual(clarivaAuthService.deactivateInvocations.first?.password, enteredPassword)
         XCTAssertNil(clarivaAuthService.deactivateInvocations.first?.googleIDToken)
         XCTAssertNil(clarivaAuthService.deactivateInvocations.first?.appleIDToken)
-        XCTAssertEqual(clarivaAuthService.deactivateInvocations.first?.eraseData, shouldErase)
+        XCTAssertEqual(clarivaAuthService.deactivateInvocations.first?.eraseData, true)
     }
 
     func testDeactivateAccountMadeWithApple() async throws {
@@ -84,7 +75,7 @@ class DeactivateAccountScreenViewModelTests: XCTestCase {
         context.send(viewAction: .authorizedWithApple(.cancelled))
         XCTAssertFalse(context.viewState.canSubmit)
 
-        context.send(viewAction: .authorizedWithApple(.success(identityToken: "apple-identity-token", name: nil)))
+        context.send(viewAction: .authorizedWithApple(.success(identityToken: "apple-identity-token", name: nil, authorizationCode: "apple-code")))
         XCTAssertTrue(context.viewState.canSubmit)
         XCTAssertEqual(context.viewState.authorizedProvider, "Apple")
 
@@ -97,6 +88,7 @@ class DeactivateAccountScreenViewModelTests: XCTestCase {
         try await deferredAction.fulfill()
 
         XCTAssertEqual(clarivaAuthService.deactivateInvocations.first?.appleIDToken, "apple-identity-token")
+        XCTAssertEqual(clarivaAuthService.deactivateInvocations.first?.appleAuthorizationCode, "apple-code")
         XCTAssertNil(clarivaAuthService.deactivateInvocations.first?.googleIDToken)
         XCTAssertNil(clarivaAuthService.deactivateInvocations.first?.password)
     }
@@ -110,6 +102,7 @@ class ClarivaAuthServiceStub: ClarivaAuthServiceProtocol {
         let password: String?
         let googleIDToken: String?
         let appleIDToken: String?
+        let appleAuthorizationCode: String?
         let eraseData: Bool
     }
     
@@ -153,11 +146,12 @@ class ClarivaAuthServiceStub: ClarivaAuthServiceProtocol {
         isGoogleAccountValue
     }
     
-    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError> {
+    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, appleAuthorizationCode: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError> {
         deactivateInvocations.append(DeactivateInvocation(matrixUserID: matrixUserID,
                                                           password: password,
                                                           googleIDToken: googleIDToken,
                                                           appleIDToken: appleIDToken,
+                                                          appleAuthorizationCode: appleAuthorizationCode,
                                                           eraseData: eraseData))
         return deactivateResult
     }

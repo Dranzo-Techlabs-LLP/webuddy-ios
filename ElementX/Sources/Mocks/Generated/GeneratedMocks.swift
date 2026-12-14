@@ -2938,15 +2938,15 @@ class ClarivaAuthServiceMock: ClarivaAuthServiceProtocol, @unchecked Sendable {
     }
     //MARK: - deactivate
 
-    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingCallsCount = 0
-    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataCallsCount: Int {
+    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingCallsCount = 0
+    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataCallsCount: Int {
         get {
             if Thread.isMainThread {
-                return deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingCallsCount
+                return deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingCallsCount
             } else {
                 var returnValue: Int? = nil
                 DispatchQueue.main.sync {
-                    returnValue = deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingCallsCount
+                    returnValue = deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingCallsCount
                 }
 
                 return returnValue!
@@ -2954,29 +2954,29 @@ class ClarivaAuthServiceMock: ClarivaAuthServiceProtocol, @unchecked Sendable {
         }
         set {
             if Thread.isMainThread {
-                deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingCallsCount = newValue
+                deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingCallsCount = newValue
             } else {
                 DispatchQueue.main.sync {
-                    deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingCallsCount = newValue
+                    deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingCallsCount = newValue
                 }
             }
         }
     }
-    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataCalled: Bool {
-        return deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataCallsCount > 0
+    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataCalled: Bool {
+        return deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataCallsCount > 0
     }
-    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataReceivedArguments: (matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, eraseData: Bool)?
-    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataReceivedInvocations: [(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, eraseData: Bool)] = []
+    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataReceivedArguments: (matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, appleAuthorizationCode: String?, eraseData: Bool)?
+    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataReceivedInvocations: [(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, appleAuthorizationCode: String?, eraseData: Bool)] = []
 
-    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingReturnValue: Result<Void, ClarivaAuthError>!
-    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataReturnValue: Result<Void, ClarivaAuthError>! {
+    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingReturnValue: Result<Void, ClarivaAuthError>!
+    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataReturnValue: Result<Void, ClarivaAuthError>! {
         get {
             if Thread.isMainThread {
-                return deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingReturnValue
+                return deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingReturnValue
             } else {
                 var returnValue: Result<Void, ClarivaAuthError>? = nil
                 DispatchQueue.main.sync {
-                    returnValue = deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingReturnValue
+                    returnValue = deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingReturnValue
                 }
 
                 return returnValue!
@@ -2984,26 +2984,26 @@ class ClarivaAuthServiceMock: ClarivaAuthServiceProtocol, @unchecked Sendable {
         }
         set {
             if Thread.isMainThread {
-                deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingReturnValue = newValue
+                deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingReturnValue = newValue
             } else {
                 DispatchQueue.main.sync {
-                    deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataUnderlyingReturnValue = newValue
+                    deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataUnderlyingReturnValue = newValue
                 }
             }
         }
     }
-    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataClosure: ((String, String?, String?, String?, Bool) async -> Result<Void, ClarivaAuthError>)?
+    var deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataClosure: ((String, String?, String?, String?, String?, Bool) async -> Result<Void, ClarivaAuthError>)?
 
-    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError> {
-        deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataCallsCount += 1
-        deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataReceivedArguments = (matrixUserID: matrixUserID, password: password, googleIDToken: googleIDToken, appleIDToken: appleIDToken, eraseData: eraseData)
+    func deactivate(matrixUserID: String, password: String?, googleIDToken: String?, appleIDToken: String?, appleAuthorizationCode: String?, eraseData: Bool) async -> Result<Void, ClarivaAuthError> {
+        deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataCallsCount += 1
+        deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataReceivedArguments = (matrixUserID: matrixUserID, password: password, googleIDToken: googleIDToken, appleIDToken: appleIDToken, appleAuthorizationCode: appleAuthorizationCode, eraseData: eraseData)
         DispatchQueue.main.async {
-            self.deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataReceivedInvocations.append((matrixUserID: matrixUserID, password: password, googleIDToken: googleIDToken, appleIDToken: appleIDToken, eraseData: eraseData))
+            self.deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataReceivedInvocations.append((matrixUserID: matrixUserID, password: password, googleIDToken: googleIDToken, appleIDToken: appleIDToken, appleAuthorizationCode: appleAuthorizationCode, eraseData: eraseData))
         }
-        if let deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataClosure = deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataClosure {
-            return await deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataClosure(matrixUserID, password, googleIDToken, appleIDToken, eraseData)
+        if let deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataClosure = deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataClosure {
+            return await deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataClosure(matrixUserID, password, googleIDToken, appleIDToken, appleAuthorizationCode, eraseData)
         } else {
-            return deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenEraseDataReturnValue
+            return deactivateMatrixUserIDPasswordGoogleIDTokenAppleIDTokenAppleAuthorizationCodeEraseDataReturnValue
         }
     }
 }
@@ -7200,6 +7200,41 @@ class ElementCallServiceMock: ElementCallServiceProtocol, @unchecked Sendable {
             self.setAudioEnabledRoomIDReceivedInvocations.append((enabled: enabled, roomID: roomID))
         }
         setAudioEnabledRoomIDClosure?(enabled, roomID)
+    }
+    //MARK: - unregisterVoIPToken
+
+    var unregisterVoIPTokenUnderlyingCallsCount = 0
+    var unregisterVoIPTokenCallsCount: Int {
+        get {
+            if Thread.isMainThread {
+                return unregisterVoIPTokenUnderlyingCallsCount
+            } else {
+                var returnValue: Int? = nil
+                DispatchQueue.main.sync {
+                    returnValue = unregisterVoIPTokenUnderlyingCallsCount
+                }
+
+                return returnValue!
+            }
+        }
+        set {
+            if Thread.isMainThread {
+                unregisterVoIPTokenUnderlyingCallsCount = newValue
+            } else {
+                DispatchQueue.main.sync {
+                    unregisterVoIPTokenUnderlyingCallsCount = newValue
+                }
+            }
+        }
+    }
+    var unregisterVoIPTokenCalled: Bool {
+        return unregisterVoIPTokenCallsCount > 0
+    }
+    var unregisterVoIPTokenClosure: (() async -> Void)?
+
+    func unregisterVoIPToken() async {
+        unregisterVoIPTokenCallsCount += 1
+        await unregisterVoIPTokenClosure?()
     }
 }
 class ElementCallWidgetDriverMock: ElementCallWidgetDriverProtocol, @unchecked Sendable {

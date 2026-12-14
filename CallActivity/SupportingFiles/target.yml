@@ -1,0 +1,32 @@
+name: CallActivity
+
+targets:
+  CallActivity:
+    type: app-extension
+    platform: iOS
+
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: $(PRODUCT_DISPLAY_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+    settings:
+      base:
+        PRODUCT_NAME: CallActivity
+        PRODUCT_DISPLAY_NAME: $(APP_DISPLAY_NAME)
+        PRODUCT_BUNDLE_IDENTIFIER: ${BASE_BUNDLE_IDENTIFIER}.callactivity
+        MARKETING_VERSION: $(MARKETING_VERSION)
+        CURRENT_PROJECT_VERSION: $(CURRENT_PROJECT_VERSION)
+        DEVELOPMENT_TEAM: $(DEVELOPMENT_TEAM)
+        SKIP_INSTALL: YES
+
+    sources:
+    - path: ../Sources
+    - path: ../SupportingFiles
+      excludes:
+      - target.yml
+    - path: ../../ElementX/Sources/Services/ElementCall/CallActivityAttributes.swift

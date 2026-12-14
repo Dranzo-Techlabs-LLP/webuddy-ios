@@ -247,7 +247,7 @@ class ClarivaAuthScreenViewModel: ClarivaAuthScreenViewModelType, ClarivaAuthScr
             return
         case .failure(let message):
             showError(message)
-        case .success(let identityToken, let name):
+        case .success(let identityToken, let name, _):
             // Captured now: the follow-up call must match the screen the user actually used.
             let startedFromSignUp = state.mode == .signUp
             state.isLoading = true

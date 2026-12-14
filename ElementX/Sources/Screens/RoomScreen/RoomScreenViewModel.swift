@@ -108,8 +108,6 @@ class RoomScreenViewModel: RoomScreenViewModelType, RoomScreenViewModelProtocol 
     /// Fetches the recorded call type whenever a call becomes ongoing (Join icon).
     private var ongoingCallTypeTask: Task<Void, Never>?
     private var lastKnownHasRoomCall = false
-    /// Guards the chooser while the call type is being recorded (≤ 2 s).
-    private var isStartingCall = false
     /// Set by `stop()`; the refund poll is never restarted afterwards.
     private var isStopped = false
     
@@ -187,12 +185,10 @@ class RoomScreenViewModel: RoomScreenViewModelType, RoomScreenViewModelProtocol 
     
     // MARK: - Calls
     
-    /// DM chooser choice. Records the type server-side first (≤ 2 s, like Android) so the receiver
-    /// rings as voice/video, then hands the choice to the call screen and starts the call.
+    /// DM chooser choice. Records the type server-side, which also rings the other person's iPhones,
+    /// and starts the call at the same time instead of after it: Element Call's own ring is only sent
+    /// once the call has loaded, well after the record lands.
     private func startCall(isVoice: Bool) {
-        guard !isStartingCall else { return }
-        isStartingCall = true
-        
         actionsSubject.send(.removeComposerFocus)
         analyticsService.trackInteraction(name: .MobileRoomCallButton)
         CallBillingWatcher.shared.arm(roomProxy: roomProxy)
@@ -200,15 +196,12 @@ class RoomScreenViewModel: RoomScreenViewModelType, RoomScreenViewModelProtocol 
         let roomID = roomProxy.id
         let ownUserID = roomProxy.ownUserID
         let wallet = self.wallet
-        Task { [weak self] in
+        Task {
             await wallet?.setRoomCallType(roomId: roomID, isVideo: !isVoice, callerId: ownUserID)
-            
-            guard let self else { return }
-            isStartingCall = false
-            // Set right before presenting so an abandoned start never leaves a stale choice behind.
-            CallMediaChoiceStore.shared.setStartWithVideoMuted(isVoice, for: roomID)
-            actionsSubject.send(.displayCall)
         }
+        
+        CallMediaChoiceStore.shared.setStartWithVideoMuted(isVoice, for: roomID)
+        actionsSubject.send(.displayCall)
     }
     
     /// Android `LaunchedEffect(hasOngoingCall)`: re-read the recorded type each time a call

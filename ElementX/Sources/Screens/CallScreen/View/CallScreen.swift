@@ -192,6 +192,8 @@ private struct CallView: UIViewRepresentable {
                 viewModelContext?.send(viewAction: .outputDeviceSelected(deviceID: deviceID))
             case .onBackButtonPressed:
                 viewModelContext?.send(viewAction: .navigateBack)
+            case .onAudioPlaybackStarted:
+                viewModelContext?.send(viewAction: .audioPlaybackStarted)
             }
         }
         

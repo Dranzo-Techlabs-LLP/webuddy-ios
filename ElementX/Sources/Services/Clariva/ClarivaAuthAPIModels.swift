@@ -66,6 +66,8 @@ struct ClarivaDeactivateRequest: Encodable {
     let googleIdToken: String?
     /// For accounts made with Sign in with Apple.
     let appleIdToken: String?
+    /// With `appleIdToken`: lets the server revoke the app's Sign in with Apple authorisation.
+    let appleAuthorizationCode: String?
     /// Always encoded (non-optional).
     let eraseData: Bool
 }

@@ -41,6 +41,8 @@ enum CallScreenViewAction {
     case endCall
     case mediaCapturePermissionGranted
     case outputDeviceSelected(deviceID: String)
+    /// Element Call started playing the other person's audio.
+    case audioPlaybackStarted
     case widgetAction(message: String)
 }
 
@@ -60,6 +62,8 @@ enum CallScreenJavaScriptMessageName: String, CaseIterable {
     case onOutputDeviceSelect
     /// Used to handle the webview back button
     case onBackButtonPressed
+    /// Clariva: Element Call started playing audio, when WebKit may have changed the audio route.
+    case onAudioPlaybackStarted
     
     private var postMessageScript: String {
         switch self {
@@ -91,7 +95,7 @@ enum CallScreenJavaScriptMessageName: String, CaseIterable {
                 window.webkit.messageHandlers.\(rawValue).postMessage(id);
             };
             """
-        case .onBackButtonPressed:
+        case .onBackButtonPressed, .onAudioPlaybackStarted:
             """
             window.controls.\(rawValue) = () => {
                 window.webkit.messageHandlers.\(rawValue).postMessage("");

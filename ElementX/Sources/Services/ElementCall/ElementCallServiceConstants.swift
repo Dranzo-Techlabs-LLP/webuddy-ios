@@ -19,6 +19,8 @@ enum ElementCallServiceNotificationKey: String {
     /// Clariva: whether the caller chose a video call (`Bool`), resolved by the NSE from the Wallet
     /// API call-type record. Missing when the type is unknown, in which case the app looks it up.
     case isVideo
+    /// Clariva: the Matrix ID of the caller, sent by the Wallet API's ring.
+    case callerID
 }
 
 let ElementCallServiceNotificationDiscardDelta = 15.0

@@ -11,7 +11,7 @@ import SwiftUI
 
 typealias DeactivateAccountScreenViewModelType = StateStoreViewModelV2<DeactivateAccountScreenViewState, DeactivateAccountScreenViewAction>
 
-/// Clariva: accounts are deactivated through the Clariva API (re-authenticated with the Clariva password
+/// Clariva: accounts are deleted through the Clariva API (re-authenticated with the Clariva password
 /// or a Google ID token), as Matrix UIA needs a Matrix password that no Clariva user knows.
 class DeactivateAccountScreenViewModel: DeactivateAccountScreenViewModelType, DeactivateAccountScreenViewModelProtocol {
     private let clientProxy: ClientProxyProtocol
@@ -23,6 +23,8 @@ class DeactivateAccountScreenViewModel: DeactivateAccountScreenViewModelType, De
     private var googleIDToken: String?
     /// Held in memory only, sent as the deactivation proof for accounts made with Apple.
     private var appleIDToken: String?
+    /// Lets the server revoke the app's Sign in with Apple authorisation once the account is deleted.
+    private var appleAuthorizationCode: String?
 
     private let actionsSubject: PassthroughSubject<DeactivateAccountScreenViewModelAction, Never> = .init()
     var actionsPublisher: AnyPublisher<DeactivateAccountScreenViewModelAction, Never> {
@@ -68,8 +70,9 @@ class DeactivateAccountScreenViewModel: DeactivateAccountScreenViewModelType, De
         case .authorizedWithApple(let result):
             MXLog.info("View model: received view action: authorizedWithApple")
             switch result {
-            case .success(let identityToken, _):
+            case .success(let identityToken, _, let authorizationCode):
                 appleIDToken = identityToken
+                appleAuthorizationCode = authorizationCode
                 googleIDToken = nil
                 state.authorizedProvider = "Apple"
                 state.hasGoogleToken = true
@@ -113,6 +116,7 @@ class DeactivateAccountScreenViewModel: DeactivateAccountScreenViewModelType, De
             case .success(let idToken):
                 googleIDToken = idToken
                 appleIDToken = nil
+                appleAuthorizationCode = nil
                 state.authorizedProvider = "Google"
                 state.hasGoogleToken = true
             case .cancelled:
@@ -129,9 +133,9 @@ class DeactivateAccountScreenViewModel: DeactivateAccountScreenViewModelType, De
         guard state.canSubmit else { return }
 
         state.bindings.alertInfo = .init(id: .confirmation,
-                                         title: L10n.screenDeactivateAccountTitle,
-                                         message: L10n.screenDeactivateAccountConfirmationDialogContent,
-                                         primaryButton: .init(title: L10n.actionDeactivate) {
+                                         title: "Delete account?",
+                                         message: "Your account and its data will be permanently deleted. This can't be undone.",
+                                         primaryButton: .init(title: "Delete", role: .destructive) {
                                              Task { await self.deactivateAccount() }
                                          },
                                          secondaryButton: .init(title: L10n.actionCancel, role: .cancel, action: nil))
@@ -151,7 +155,8 @@ class DeactivateAccountScreenViewModel: DeactivateAccountScreenViewModelType, De
                                                    password: isGoogleAccount ? nil : state.bindings.password,
                                                    googleIDToken: isGoogleAccount ? googleIDToken : nil,
                                                    appleIDToken: isGoogleAccount ? appleIDToken : nil,
-                                                   eraseData: state.bindings.eraseData) {
+                                                   appleAuthorizationCode: isGoogleAccount ? appleAuthorizationCode : nil,
+                                                   eraseData: true) {
         case .success:
             MXLog.info("Account deactivated.")
             // The settings flow signs out (logout errors are ignored as the token is now invalid).
@@ -160,7 +165,7 @@ class DeactivateAccountScreenViewModel: DeactivateAccountScreenViewModelType, De
             MXLog.info("Deactivation failed \(error).")
             userIndicatorController.retractIndicatorWithId(deactivatingIndicatorID)
             state.bindings.alertInfo = .init(id: .deactivationFailed,
-                                             title: L10n.screenDeactivateAccountTitle,
+                                             title: L10n.commonError,
                                              message: error.message)
         }
     }

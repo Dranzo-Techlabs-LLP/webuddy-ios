@@ -98,6 +98,8 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
         appRouteURLParser = AppRouteURLParser(appSettings: appSettings)
         
         elementCallService = ElementCallService()
+        // Clariva: a call can't survive the app being terminated, so neither can its Live Activity.
+        CallLiveActivity.endAll()
         
         navigationRootCoordinator = NavigationRootCoordinator()
         
@@ -782,6 +784,9 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
         unregisterForRemoteNotifications()
         
         Task {
+            // Clariva: while the session's token is still valid, so the server can authorise it.
+            await elementCallService.unregisterVoIPToken()
+            
             // First log out from the server
             await userSession.clientProxy.logout()
             

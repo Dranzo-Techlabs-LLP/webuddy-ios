@@ -34,15 +34,14 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
     /// Set once the screen has been torn down, so late widget messages don't dismiss again.
     private var isStopped = false
     
-    // Clariva: default audio route by call type (F8)
+    // Clariva: phone-call audio routing (see `CallAudioRouter`)
     
-    /// Whether the call starts with the camera on (voice calls start with it off).
-    private let isVideoCall: Bool
-    /// WebKit only configures the audio session for the call once it starts capturing.
+    private let audioRouter: CallAudioRouter
+    /// The call in the Dynamic Island and on the Lock Screen.
+    private let liveActivity = CallLiveActivity()
+    private var liveActivityCancellable: AnyCancellable?
+    /// Element Call only listens for devices once it has started the call's media.
     private var hasMediaCaptureStarted = false
-    private var didApplyDefaultAudioRoute = false
-    @CancellableTask
-    private var defaultAudioRouteTask: Task<Void, Never>?
     
     // Clariva: caller auto-hangup when the DM peer declines (F9)
     
@@ -71,7 +70,7 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
         self.appSettings = appSettings
         self.analyticsService = analyticsService
         isPictureInPictureAllowed = allowPictureInPicture
-        isVideoCall = configuration.isVideoCall
+        audioRouter = CallAudioRouter(isVideoCall: configuration.isVideoCall)
         
         var isGenericCallLink = false
         switch configuration.kind {
@@ -142,9 +141,11 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
         
         NotificationCenter.default
             .publisher(for: AVAudioSession.routeChangeNotification)
-            .sink { [weak self] _ in
+            .compactMap { ($0.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init) }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] reason in
                 Task {
-                    await self?.handleAudioRouteChange()
+                    await self?.handleAudioRouteChange(reason: reason)
                 }
             }
             .store(in: &cancellables)
@@ -166,10 +167,11 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
         case .endCall:
             actionsSubject.send(.dismiss)
         case .mediaCapturePermissionGranted:
-            Task { await updateOutputsListOnWeb() }
-            scheduleDefaultAudioRoute()
+            Task { await startAudioRouting() }
         case .outputDeviceSelected(deviceID: let deviceID):
-            handleOutputDeviceSelected(deviceID: deviceID)
+            audioRouter.select(deviceID)
+        case .audioPlaybackStarted:
+            _ = audioRouter.handleRouteChange(reason: .categoryChange)
         case .widgetAction(let message):
             Task { await handleWidgetAction(message: message) }
         }
@@ -179,14 +181,15 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
         isStopped = true
         stopObservingDeclines()
         peerDeclinedHangupTask = nil
-        defaultAudioRouteTask = nil
+        audioRouter.stop()
+        liveActivityCancellable = nil
+        liveActivity.end()
         
         Task {
             await hangup()
         }
         
         elementCallService.tearDownCallSession()
-        UIDevice.current.isProximityMonitoringEnabled = false
     }
     
     // MARK: - Private
@@ -213,6 +216,7 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
                 
                 // Before Element Call can send this call's ring.
                 prepareDeclineObservation(roomProxy: roomProxy)
+                startLiveActivity(roomProxy: roomProxy)
                 
                 let baseURL = if let elementCallBaseURLOverride {
                     elementCallBaseURLOverride
@@ -267,15 +271,6 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
                 timeoutTask = nil
             }
         }
-    }
-    
-    // This should always match the web app value
-    private static let earpieceID = "earpiece-id"
-    
-    private func handleOutputDeviceSelected(deviceID: String) {
-        let isEarpiece = deviceID == Self.earpieceID
-        MXLog.info("Is earpiece: \(isEarpiece)")
-        UIDevice.current.isProximityMonitoringEnabled = isEarpiece
     }
     
     private func handleBackwardsNavigation() async {
@@ -341,104 +336,55 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
         }
     }
     
-    /// This function updates the list of available audio outputs on the web side
-    /// however since we actually handle switching the audio output through the OS,
-    /// this is only used to inform the webview when the speaker is selected,
-    /// so that the option to use the earpiece can be displayed.
-    private func updateOutputsListOnWeb() async {
-        guard let currentOutput = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
-            return
-        }
+    // MARK: - Clariva: Live Activity
+    
+    private func startLiveActivity(roomProxy: JoinedRoomProxyProtocol) {
+        guard !isStopped else { return }
+        let info = roomProxy.infoPublisher.value
+        liveActivity.start(callerName: info.displayName ?? info.id, isVideo: configuration.isVideoCall)
         
-        let deviceList = if currentOutput.portType == .builtInSpeaker {
-            // This allows the webview to display the earpiece option
-            "{id: '\(currentOutput.uid)', name: '\(currentOutput.portName)', forEarpiece: true, isSpeaker: true}"
-        } else {
-            // Doesn't matter because the switch is handled through the OS
-            "{id: 'dummy', name: 'dummy'}"
-        }
-        
-        let javaScript = "window.controls.setAvailableOutputDevices([\(deviceList)])"
-        do {
-            let result = try await state.bindings.javaScriptEvaluator?(javaScript)
-            MXLog.debug("Evaluated  with result: \(String(describing: result))")
-        } catch {
-            MXLog.error("Received javascript evaluation error: \(error)")
-        }
+        // The duration counts from when someone else is in the call, like a phone call's.
+        let ownUserID = roomProxy.ownUserID
+        roomProxy.subscribeToRoomInfoUpdates()
+        liveActivityCancellable = roomProxy.infoPublisher
+            .map { $0.activeRoomCallParticipants.contains { $0 != ownUserID } }
+            .removeDuplicates()
+            .filter { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.liveActivity.markConnected()
+            }
     }
     
-    // MARK: - Clariva: default audio route by call type (F8)
+    // MARK: - Clariva: phone-call audio routing
     
-    private func handleAudioRouteChange() async {
-        if hasMediaCaptureStarted {
-            applyDefaultAudioRouteIfNeeded()
-        }
-        
-        await updateOutputsListOnWeb()
-    }
-    
-    /// Media capture was granted, so WebKit is about to configure the audio session for the call.
-    /// Apply the default route on the next route change, or shortly after if none comes.
-    private func scheduleDefaultAudioRoute() {
+    /// Hands Element Call the devices and the default one. Element Call reports the selection back
+    /// (`onOutputDeviceSelect`), which applies it.
+    private func startAudioRouting() async {
         guard !hasMediaCaptureStarted else { return }
         hasMediaCaptureStarted = true
-        
-        defaultAudioRouteTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, let self, !didApplyDefaultAudioRoute else { return }
-            
-            applyDefaultAudioRouteIfNeeded()
-            await updateOutputsListOnWeb()
+        await sendAudioDevicesToWeb(selecting: audioRouter.defaultDeviceID)
+    }
+    
+    private func handleAudioRouteChange(reason: AVAudioSession.RouteChangeReason) async {
+        guard hasMediaCaptureStarted else { return }
+        if audioRouter.handleRouteChange(reason: reason) {
+            await sendAudioDevicesToWeb(selecting: audioRouter.selectedID)
         }
     }
     
-    /// Android `ccbfee0f5c` D2: a voice call defaults to the earpiece and a video call to the
-    /// loudspeaker. Applied once, so that manual changes (Element Call's menu, the route picker)
-    /// stick, and never over a connected Bluetooth, wired, USB or car device.
-    ///
-    /// TODO(device-test): WebKit owns the AVAudioSession during WebRTC calls. On a real device check
-    /// that the override sticks for voice and video, that capture isn't interrupted by the voice
-    /// fallback below (mode/option change), and that external devices keep precedence.
-    private func applyDefaultAudioRouteIfNeeded() {
-        // Never touch the session (or re-enable proximity monitoring) once the call has ended.
-        guard !didApplyDefaultAudioRoute, !isStopped else { return }
-        
-        let session = AVAudioSession.sharedInstance()
-        // Until WebKit has configured the session for the call, it would reset our override.
-        guard session.category == .playAndRecord else {
-            MXLog.info("Audio session not configured for the call yet (\(session.category.rawValue)), not applying the default route.")
-            return
+    private func sendAudioDevicesToWeb(selecting deviceID: String?) async {
+        guard let devices = try? String(data: JSONEncoder().encode(audioRouter.availableDevices), encoding: .utf8) else { return }
+        // The selection first: given the list alone, Element Call picks its first device (the speaker).
+        var javaScript = ""
+        if let deviceID, let selection = try? String(data: JSONEncoder().encode(deviceID), encoding: .utf8) {
+            javaScript += "window.controls.setAudioDevice(\(selection)); "
         }
-        
-        didApplyDefaultAudioRoute = true
-        
-        let externalOutputs: Set<AVAudioSession.Port> = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .headphones, .usbAudio, .carAudio, .airPlay, .lineOut, .HDMI]
-        let outputs = session.currentRoute.outputs
-        if outputs.contains(where: { externalOutputs.contains($0.portType) }) {
-            MXLog.info("Keeping the external audio route: \(outputs.map(\.portType.rawValue))")
-            return
-        }
-        
+        javaScript += "window.controls.setAvailableAudioDevices(\(devices));"
         do {
-            if isVideoCall {
-                MXLog.info("Video call, defaulting the audio route to the loudspeaker.")
-                try session.overrideOutputAudioPort(.speaker)
-            } else {
-                MXLog.info("Voice call, defaulting the audio route to the earpiece.")
-                try session.overrideOutputAudioPort(.none)
-                
-                if session.currentRoute.outputs.first?.portType == .builtInSpeaker {
-                    // WebKit may use the `.videoChat` mode and/or the `.defaultToSpeaker` option,
-                    // both of which make the loudspeaker the default playAndRecord route.
-                    var options = session.categoryOptions
-                    options.remove(.defaultToSpeaker)
-                    try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
-                }
-                
-                UIDevice.current.isProximityMonitoringEnabled = session.currentRoute.outputs.first?.portType == .builtInReceiver
-            }
+            _ = try await state.bindings.javaScriptEvaluator?(javaScript)
         } catch {
-            MXLog.error("Failed applying the default audio route with error: \(error)")
+            MXLog.error("Failed sending audio devices to Element Call: \(error)")
         }
     }
     
