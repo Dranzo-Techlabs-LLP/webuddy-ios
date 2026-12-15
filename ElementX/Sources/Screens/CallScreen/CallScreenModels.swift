@@ -105,7 +105,23 @@ enum CallScreenJavaScriptMessageName: String, CaseIterable {
     }
     
     static var allCasesInjectionScript: String {
-        allCases.map(\.postMessageScript).joined(separator: "\n")
+        (allCases.map(\.postMessageScript) + [hideHandsetOverlayScript]).joined(separator: "\n")
+    }
+    
+    /// Clariva: the CSS class of Element Call's "Handset Mode" overlay, which covers the whole call
+    /// whenever the earpiece is the output. It stands in for a proximity sensor, but the iPhone has a
+    /// real one (`CallAudioRouter`), so the overlay only hides the call. The class name is generated
+    /// by Element Call's build: `CallAudioRouterTests` checks the bundled Element Call still has it.
+    static let handsetOverlayClass = "_overlay_5vxkn_1"
+    
+    private static var hideHandsetOverlayScript: String {
+        """
+        (() => {
+            const style = document.createElement("style");
+            style.textContent = ".\(handsetOverlayClass) { display: none !important; }";
+            document.head.appendChild(style);
+        })();
+        """
     }
 }
 

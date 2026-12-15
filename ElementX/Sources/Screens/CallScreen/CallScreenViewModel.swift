@@ -189,7 +189,11 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
             await hangup()
         }
         
-        elementCallService.tearDownCallSession()
+        // Clariva: only this screen's call. A newer call may have replaced it (e.g. a new ring in
+        // the room closed this one), which must keep its session.
+        if elementCallService.ongoingCallRoomIDPublisher.value == configuration.callRoomID {
+            elementCallService.tearDownCallSession()
+        }
     }
     
     // MARK: - Private
@@ -255,6 +259,9 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
                                                      })
                     return
                 }
+                
+                // Clariva: dismissed while Element Call was starting, so this call never happened.
+                guard !isStopped else { return }
                 
                 await elementCallService.setupCallSession(roomID: roomProxy.id,
                                                           roomDisplayName: roomProxy.infoPublisher.value.displayName ?? roomProxy.id)

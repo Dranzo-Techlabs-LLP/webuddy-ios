@@ -13,6 +13,7 @@ import Foundation
 import MatrixRustSDK
 import PushKit
 import UIKit
+import UserNotifications
 
 // Keep this class testable
 struct TimeProvider {
@@ -61,8 +62,32 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
     private let roomCallTypeProvider: (String) async -> String?
     
     private var ongoingCallID: CallID? {
-        didSet { ongoingCallRoomIDSubject.send(ongoingCallID?.roomID) }
+        didSet {
+            ongoingCallStartDate = ongoingCallID == nil ? nil : timeProvider.now()
+            ongoingCallRoomIDSubject.send(ongoingCallID?.roomID)
+        }
     }
+    
+    /// Clariva: when the ongoing call started, to tell a late copy of its ring from a new call.
+    private var ongoingCallStartDate: Date?
+    
+    /// Clariva: the ringing call's caller, to update CallKit's call screen.
+    private var incomingCallerName: String?
+    
+    /// Clariva: a call answered on the Lock Screen or from another app. Element Call runs in a web view,
+    /// which can only use the microphone and camera in the foreground: joining from the background
+    /// left a call screen that never connected yet counted as ongoing, which then turned every later
+    /// ring into "Call failed". So CallKit keeps the call until Clariva is opened (`joinAnsweredCall`).
+    private var answeredCallAwaitingForeground: CallID?
+    /// Ends an answered call if Clariva isn't opened in time, as the caller's hang-up can't be seen
+    /// once sync stops in the background.
+    private var endAwaitingForegroundTask: Task<Void, Never>?
+    static let awaitingForegroundTimeout: Duration = .seconds(60)
+    /// The incoming call while CallKit has it: ringing, or answered and waiting for Clariva. Once
+    /// handed to Element Call (`joinAnsweredCall`) or ended, CallKit no longer does.
+    private var liveCallKitID: UUID?
+    private let applicationState: () -> UIApplication.State
+    private var applicationDidBecomeActiveCancellable: AnyCancellable?
     
     let ongoingCallRoomIDSubject = CurrentValueSubject<String?, Never>(nil)
     var ongoingCallRoomIDPublisher: CurrentValuePublisher<String?, Never> {
@@ -83,10 +108,13 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
     
     init(callProvider: CXProviderProtocol? = nil,
          timeProvider: TimeProvider? = nil,
-         roomCallTypeProvider: ((String) async -> String?)? = nil) {
+         roomCallTypeProvider: ((String) async -> String?)? = nil,
+         applicationState: (() -> UIApplication.State)? = nil,
+         applicationDidBecomeActive: AnyPublisher<Void, Never>? = nil) {
         pushRegistry = PKPushRegistry(queue: nil)
         
         self.timeProvider = timeProvider ?? TimeProvider(clock: ContinuousClock(), now: Date.init)
+        self.applicationState = applicationState ?? { UIApplication.shared.applicationState }
         if let roomCallTypeProvider {
             self.roomCallTypeProvider = roomCallTypeProvider
         } else {
@@ -118,6 +146,16 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         pushRegistry.desiredPushTypes = [.voIP]
         
         self.callProvider.setDelegate(self, queue: nil)
+        
+        let didBecomeActive = applicationDidBecomeActive ?? NotificationCenter.default
+            .publisher(for: UIApplication.didBecomeActiveNotification)
+            .map { _ in }
+            .eraseToAnyPublisher()
+        applicationDidBecomeActiveCancellable = didBecomeActive
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                self?.joinAnsweredCallAwaitingForeground()
+            }
     }
     
     func setClientProxy(_ clientProxy: any ClientProxyProtocol) {
@@ -193,7 +231,7 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
             }
         }
     }
-
+    
     // MARK: - PKPushRegistryDelegate
     
     func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
@@ -221,40 +259,70 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         let nowDate = timeProvider.now()
         
         // iOS stops delivering VoIP pushes to an app that doesn't report every one of them as a call,
-        // so a push that shouldn't ring is still reported, then ended straight away.
-        let reasonNotToRing: String? = if let roomID {
-            if ongoingCallID?.roomID == roomID {
-                "a call is already ongoing in this room"
-            } else if let incomingCallID, incomingCallID.roomID == roomID {
-                "this room is already ringing"
-            } else if expirationDate.map({ nowDate >= $0 }) ?? true {
-                "the call has expired"
-            } else {
-                nil
+        // so a push that shouldn't ring is still reported: either again as the call it's about, or as
+        // a call that ends straight away.
+
+        // The Matrix ring of a call the Wallet API already rang for (or the other way round).
+        if let incomingCallID, incomingCallID.roomID == roomID {
+            // Keep its event, needed to decline.
+            if incomingCallID.rtcNotificationID == nil, let rtcNotificationID {
+                self.incomingCallID = CallID(callKitID: incomingCallID.callKitID, roomID: incomingCallID.roomID, rtcNotificationID: rtcNotificationID)
             }
-        } else {
-            "the push has no room"
-        }
-        
-        // The Matrix ring of a call the Wallet API already rang for: keep its event, needed to decline.
-        if let incomingCallID, incomingCallID.roomID == roomID, incomingCallID.rtcNotificationID == nil, let rtcNotificationID {
-            self.incomingCallID = CallID(callKitID: incomingCallID.callKitID, roomID: incomingCallID.roomID, rtcNotificationID: rtcNotificationID)
-        }
-        
-        if let reasonNotToRing {
-            MXLog.warning("Not ringing for an incoming call push: \(reasonNotToRing)")
-            reportEndedIncomingCall(callerName: roomDisplayName, completion: completion)
+            if liveCallKitID == incomingCallID.callKitID {
+                // Ringing, or answered and waiting for Clariva: CallKit refuses the UUID as already
+                // reported, which counts as reporting the push, and its screen doesn't change.
+                MXLog.info("Another push for the ringing call, keeping it.")
+                reportCallAgain(incomingCallID.callKitID, completion: completion)
+            } else {
+                // Answered and handed to Element Call: its CallKit call is over.
+                MXLog.info("A late push for the call that was just answered.")
+                reportEndedIncomingCall(callerName: roomDisplayName, reason: .answeredElsewhere, completion: completion)
+            }
             return
         }
-        
-        guard let roomID, let expirationDate else { return }
-        
+
+        guard let roomID else {
+            MXLog.warning("Not ringing for an incoming call push: the push has no room")
+            reportEndedIncomingCall(callerName: roomDisplayName, reason: .failed, completion: completion)
+            return
+        }
+        guard let expirationDate, nowDate < expirationDate else {
+            MXLog.warning("Not ringing for an incoming call push: the call has expired")
+            reportEndedIncomingCall(callerName: roomDisplayName, reason: .unanswered, completion: completion)
+            return
+        }
+
+        // Answered on the Lock Screen and waiting for Clariva: like a phone without call waiting.
+        if answeredCallAwaitingForeground != nil {
+            MXLog.warning("Not ringing for an incoming call push: another call is waiting for Clariva to open")
+            reportEndedIncomingCall(callerName: roomDisplayName, reason: .unanswered, completion: completion)
+            return
+        }
+
+        // A ring in the room of the ongoing call. In a one-to-one call the other person can only ring
+        // again after leaving it, so unless it's a copy of the ring that was answered (the same event,
+        // or just after the call started), this call is over: close it and ring.
+        if let ongoingCallID, ongoingCallID.roomID == roomID {
+            let isSameRing = rtcNotificationID != nil && rtcNotificationID == ongoingCallID.rtcNotificationID
+            let isRecentCall = ongoingCallStartDate.map { nowDate.timeIntervalSince($0) < Self.lateRingInterval } ?? false
+            if isSameRing || isRecentCall {
+                MXLog.info("A late push for the ongoing call.")
+                reportEndedIncomingCall(callerName: roomDisplayName, reason: .answeredElsewhere, completion: completion)
+                return
+            }
+            MXLog.warning("A new ring in the room of the ongoing call, ending that call.")
+            tearDownCallSession(sendEndCallAction: false)
+            actionsSubject.send(.endCall(roomID: ongoingCallID.roomID))
+        }
+
         let callID = CallID(callKitID: UUID(), roomID: roomID, rtcNotificationID: rtcNotificationID)
         incomingRoomCallStarted = false
+        incomingCallerName = roomDisplayName
+        liveCallKitID = callID.callKitID
         incomingCallID = callID
         
         if rtcNotificationID == nil {
-            endAbandonedCallTask = Task { [weak self] in
+            endAbandonedCallTask = Task { @MainActor [weak self] in
                 try? await self?.timeProvider.clock.sleep(for: .seconds(20))
                 guard let self, !Task.isCancelled,
                       let incomingCallID, incomingCallID.callKitID == callID.callKitID,
@@ -294,7 +362,7 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
             resolveIncomingCallType(callID: callID, roomDisplayName: roomDisplayName)
         }
         
-        endUnansweredCallTask = Task { [weak self] in
+        endUnansweredCallTask = Task { @MainActor [weak self] in
             try? await self?.timeProvider.clock.sleep(for: ringDuration)
             
             guard let self, !Task.isCancelled else {
@@ -322,8 +390,9 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
     }
     
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-        guard let incomingCallID else {
-            MXLog.error("Failed answering incoming call, missing incomingCallID")
+        guard let incomingCallID, incomingCallID.callKitID == action.callUUID else {
+            MXLog.error("Failed answering incoming call, it isn't the ringing call")
+            action.fail()
             return
         }
         
@@ -344,30 +413,97 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         
         // First fullfill the action
         action.fulfill()
+        endUnansweredCallTask?.cancel()
+        
+        // Clariva: `.inactive` is CallKit's own screen over Clariva, which ending the call dismisses.
+        guard applicationState() == .background else {
+            joinAnsweredCall(incomingCallID)
+            return
+        }
+        
+        MXLog.info("Answered while Clariva is in the background, joining once it's opened.")
+        answeredCallAwaitingForeground = incomingCallID
+        // CallKit's call screen has a button that opens Clariva: say that it's needed.
+        let update = CXCallUpdate()
+        update.localizedCallerName = [incomingCallerName, "Open Clariva to talk"].compactMap { $0 }.joined(separator: " · ")
+        callProvider.reportCall(with: incomingCallID.callKitID, updated: update)
+
+        // Answering from a banner over another app shows no CallKit screen, only the green pill:
+        // a notification to tap, which opens Clariva.
+        let content = UNMutableNotificationContent()
+        content.title = incomingCallerName ?? "Clariva"
+        content.body = "Call answered. Open Clariva to talk."
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: Self.openToTalkNotificationID, content: content, trigger: nil))
+
+        let answeredCallKitID = incomingCallID.callKitID
+        endAwaitingForegroundTask = Task { @MainActor [weak self] in
+            try? await self?.timeProvider.clock.sleep(for: Self.awaitingForegroundTimeout)
+            guard let self, !Task.isCancelled,
+                  let answeredCallID = self.incomingCallID, answeredCallID.callKitID == answeredCallKitID,
+                  answeredCallAwaitingForeground?.callKitID == answeredCallKitID else {
+                return
+            }
+            MXLog.info("Clariva wasn't opened for the answered call, ending it.")
+            reportEndedCall(incomingCallID: answeredCallID, reason: .remoteEnded)
+        }
+    }
+
+    private static let openToTalkNotificationID = "clariva.call.open-to-talk"
+
+    /// Ends the wait for Clariva: removes the notification, and restores the caller's name, which
+    /// Phone's Recents keeps.
+    private func stopAwaitingForeground(callKitID: UUID) {
+        answeredCallAwaitingForeground = nil
+        endAwaitingForegroundTask?.cancel()
+        endAwaitingForegroundTask = nil
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.openToTalkNotificationID])
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.openToTalkNotificationID])
+
+        let update = CXCallUpdate()
+        update.localizedCallerName = incomingCallerName
+        callProvider.reportCall(with: callKitID, updated: update)
+    }
+
+    /// Clariva: hands an answered call from CallKit to Element Call.
+    private func joinAnsweredCall(_ answeredCallID: CallID) {
         endAbandonedCallTask?.cancel()
-        
-        // Clariva: the Wallet API rings as soon as the caller taps, so the call may not exist yet.
+
+        // The Wallet API rings as soon as the caller taps, so the call may not exist yet.
         // Joining then would start a second call (and ring the caller) instead of joining theirs.
-        let waitsForTheCall = incomingCallID.rtcNotificationID == nil && !incomingRoomCallStarted
-        
+        let waitsForTheCall = answeredCallID.rtcNotificationID == nil && !incomingRoomCallStarted
+
         // And delay ending the call so that the app has enough time
         // to get deeplinked into. Clariva: half a second is enough, and joins the call sooner.
         let isVideo = incomingCallIsVideo
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             // Then end the and call rely on `setupCallSession` to create a new one
-            provider.reportCall(with: incomingCallID.callKitID, endedAt: nil, reason: .remoteEnded)
-            self.endUnansweredCallTask?.cancel()
-            
+            if self.liveCallKitID == answeredCallID.callKitID {
+                self.liveCallKitID = nil
+            }
+            self.callProvider.reportCall(with: answeredCallID.callKitID, endedAt: nil, reason: .remoteEnded)
+
             Task { @MainActor in
                 if waitsForTheCall {
                     await self.waitForIncomingRoomCall()
                 }
-                
-                // Clariva: answer a voice call with the camera off (DM voice intent). Unknown → voice.
-                CallMediaChoiceStore.shared.setStartWithVideoMuted(!isVideo, for: incomingCallID.roomID)
-                self.actionsSubject.send(.startCall(roomID: incomingCallID.roomID))
+
+                // Answer a voice call with the camera off (DM voice intent). Unknown → voice.
+                CallMediaChoiceStore.shared.setStartWithVideoMuted(!isVideo, for: answeredCallID.roomID)
+                self.actionsSubject.send(.startCall(roomID: answeredCallID.roomID))
             }
         }
+    }
+
+    private func joinAnsweredCallAwaitingForeground() {
+        guard let answeredCallKitID = answeredCallAwaitingForeground?.callKitID else { return }
+        stopAwaitingForeground(callKitID: answeredCallKitID)
+
+        // The caller may have hung up meanwhile, which ends the call (`reportEndedCall`). The
+        // ringing call's ID may since have gained its Matrix ring event, so compare CallKit's.
+        guard let incomingCallID, incomingCallID.callKitID == answeredCallKitID else { return }
+
+        MXLog.info("Clariva is open, joining the answered call.")
+        joinAnsweredCall(incomingCallID)
     }
     
     func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
@@ -385,21 +521,25 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         // This gets called for no reason on simulators, where CallKit
         // isn't even supported, ignore it.
         #else
-        if let ongoingCallID {
+        if let ongoingCallID, ongoingCallID.callKitID == action.callUUID {
             actionsSubject.send(.endCall(roomID: ongoingCallID.roomID))
+            tearDownCallSession(sendEndCallAction: false)
         }
-        
-        if let incomingCallID {
+
+        // Only the call CallKit ends: with two calls, "End & Accept" ends the other one.
+        if let incomingCallID, incomingCallID.callKitID == action.callUUID {
             Task {
                 await sendDeclineCallEvent(incomingCallID)
             }
             endUnansweredCallTask?.cancel()
             endAbandonedCallTask?.cancel()
+            if answeredCallAwaitingForeground?.callKitID == incomingCallID.callKitID {
+                stopAwaitingForeground(callKitID: incomingCallID.callKitID)
+            }
+            liveCallKitID = nil
             self.incomingCallID = nil
         }
-        
-        tearDownCallSession(sendEndCallAction: false)
-        
+
         action.fulfill()
         #endif
     }
@@ -413,13 +553,24 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         }
     }
     
+    /// How soon after a call starts a ring in its room is taken for a late copy of the answered ring.
+    static let lateRingInterval: TimeInterval = 15
+    
     /// Reports a call that ends straight away, so that iOS counts a VoIP push as handled.
-    private func reportEndedIncomingCall(callerName: String?, completion: @escaping () -> Void) {
+    private func reportEndedIncomingCall(callerName: String?, reason: CXCallEndedReason, completion: @escaping () -> Void) {
         let callKitID = UUID()
         let update = CXCallUpdate()
         update.localizedCallerName = callerName
         callProvider.reportNewIncomingCall(with: callKitID, update: update) { [weak self] _ in
-            self?.callProvider.reportCall(with: callKitID, endedAt: nil, reason: .failed)
+            self?.callProvider.reportCall(with: callKitID, endedAt: nil, reason: reason)
+            completion()
+        }
+    }
+    
+    /// Reports CallKit's live call again for another push about it. CallKit refuses it as already
+    /// reported (`callUUIDAlreadyExists`), which still counts as reporting the push, and changes nothing.
+    private func reportCallAgain(_ callKitID: UUID, completion: @escaping () -> Void) {
+        callProvider.reportNewIncomingCall(with: callKitID, update: CXCallUpdate()) { _ in
             completion()
         }
     }
@@ -538,6 +689,8 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
             .infoPublisher
             .compactMap { ($0.hasRoomCall, $0.activeRoomCallParticipants) }
             .removeDuplicates { $0 == $1 }
+            // The SDK publishes on its own threads; the call state lives on the main one.
+            .receive(on: DispatchQueue.main)
             .handleEvents(receiveOutput: { [weak self] hasRoomCall, _ in
                 if hasRoomCall { self?.incomingRoomCallStarted = true }
             })
@@ -575,7 +728,9 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
             if senderID == roomProxy.ownUserID {
                 // Stop ringing!
                 MXLog.debug("Call declined elsewhere")
-                reportEndedCall(incomingCallID: incomingCallID, reason: .declinedElsewhere)
+                Task { @MainActor [weak self] in
+                    self?.reportEndedCall(incomingCallID: incomingCallID, reason: .declinedElsewhere)
+                }
             }
         }
         
@@ -592,9 +747,17 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         declineListenerHandle = nil
         endUnansweredCallTask?.cancel()
         endAbandonedCallTask?.cancel()
-        callProvider.reportCall(with: incomingCallID.callKitID, endedAt: nil, reason: reason)
+        // By CallKit's ID: the call's ID may since have gained its Matrix ring event.
+        let callKitID = incomingCallID.callKitID
+        if answeredCallAwaitingForeground?.callKitID == callKitID {
+            stopAwaitingForeground(callKitID: callKitID)
+        }
+        if liveCallKitID == callKitID {
+            liveCallKitID = nil
+        }
+        callProvider.reportCall(with: callKitID, endedAt: nil, reason: reason)
         // So that the next call in this room rings again.
-        if self.incomingCallID == incomingCallID {
+        if self.incomingCallID?.callKitID == callKitID {
             self.incomingCallID = nil
         }
     }

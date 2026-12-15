@@ -27,6 +27,18 @@ class CallAudioRouterTests: XCTestCase {
         XCTAssertTrue(json.contains("\"isSpeaker\":true"))
     }
     
+    /// The call screen hides Element Call's "Handset Mode" overlay by its generated CSS class. Fails
+    /// when an Element Call update renames it, which would bring the overlay back over voice calls.
+    func testTheBundledElementCallHasTheHiddenHandsetOverlay() throws {
+        let assets = AppSettings().elementCallBaseURL.deletingLastPathComponent().appending(path: "assets")
+        let stylesheets = try FileManager.default.contentsOfDirectory(at: assets, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "css" }
+        let css = try stylesheets.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+        
+        XCTAssertTrue(css.contains(".\(CallScreenJavaScriptMessageName.handsetOverlayClass){"))
+        XCTAssertTrue(CallScreenJavaScriptMessageName.allCasesInjectionScript.contains(CallScreenJavaScriptMessageName.handsetOverlayClass))
+    }
+    
     func testStoppingTurnsOffTheProximitySensorAndIgnoresLaterChoices() {
         var proximity: [Bool] = []
         let router = CallAudioRouter(isVideoCall: false) { proximity.append($0) }
