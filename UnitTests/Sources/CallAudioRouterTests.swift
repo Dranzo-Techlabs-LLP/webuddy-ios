@@ -5,6 +5,7 @@
 // Please see LICENSE files in the repository root for full details.
 //
 
+import AVFoundation
 import XCTest
 
 @testable import ElementX
@@ -50,6 +51,19 @@ class CallAudioRouterTests: XCTestCase {
 
         XCTAssertTrue(javaScript.contains("sender_ts:Date.now(),lifetime:6e4"))
         XCTAssertFalse(javaScript.contains("sender_ts:Date.now(),lifetime:3e4"))
+    }
+
+    /// WebKit runs the call's audio in its own process and leaves this app's session in its default
+    /// category, where no route can be chosen: the router sets it up for a call itself.
+    func testChoosingADeviceSetsUpTheCallsAudioSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.soloAmbient)
+        defer { try? session.setCategory(.soloAmbient) }
+
+        CallAudioRouter(isVideoCall: true) { _ in }.select(CallAudioRouter.speakerID)
+
+        XCTAssertEqual(session.category, .playAndRecord)
+        XCTAssertEqual(session.mode, .voiceChat)
     }
 
     func testStoppingTurnsOffTheProximitySensorAndIgnoresLaterChoices() {

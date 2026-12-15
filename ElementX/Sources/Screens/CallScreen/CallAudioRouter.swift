@@ -68,6 +68,7 @@ final class CallAudioRouter {
     
     func select(_ deviceID: String) {
         guard !isStopped else { return }
+        MXLog.info("Call audio device selected: \(deviceID)")
         selectedID = deviceID
         apply()
     }
@@ -126,18 +127,24 @@ final class CallAudioRouter {
     }
     
     private func apply() {
-        guard let selectedID, session.category == .playAndRecord else {
-            // WebKit hasn't set the session up for the call yet; the next route change reapplies.
-            return
-        }
-        
+        guard let selectedID else { return }
+
         isApplying = true
         defer {
             isApplying = false
             updateProximityMonitoring()
         }
-        
+
         do {
+            // WebKit plays and records the call in its own process, without setting up this app's
+            // audio session, so it stayed in the default category, where no route can be chosen:
+            // calls played on the loudspeaker. Set it up for a call.
+            if session.category != .playAndRecord {
+                MXLog.info("Setting up the call's audio session (was \(session.category.rawValue))")
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
+                try session.setActive(true)
+            }
+
             switch selectedID {
             case Self.speakerID:
                 try session.overrideOutputAudioPort(.speaker)
