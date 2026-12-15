@@ -45,6 +45,16 @@ final class CallBillingWatcher {
         let roomID = roomProxy.id
         let ownUserID = roomProxy.ownUserID
 
+        // Clariva: a consultant's call to a client is free, including when the client joins it from
+        // the chat (Join) rather than answering the ring, which never bills.
+        guard !Self.isJoiningPartnersCall(callParticipants: roomProxy.infoPublisher.value.activeRoomCallParticipants,
+                                          partnerID: partnerID) else {
+            MXLog.info("[Wallet] Joining \(partnerID)'s call; not charging")
+            watches[roomID]?.task.cancel()
+            watches[roomID] = nil
+            return
+        }
+
         // Keep room info flowing even if the room screen goes away while the call is up.
         roomProxy.subscribeToRoomInfoUpdates()
 
@@ -83,6 +93,12 @@ final class CallBillingWatcher {
         }
 
         watches[roomID] = Watch(id: watchID, task: task)
+    }
+
+    /// Whether the client is joining a call the other person is already in, i.e. one they started.
+    /// The client's own calls are armed when they start them, before anyone else is in them.
+    nonisolated static func isJoiningPartnersCall(callParticipants: [String], partnerID: String) -> Bool {
+        callParticipants.contains(partnerID)
     }
 
     private func removeWatch(roomID: String, watchID: UUID) {

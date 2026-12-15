@@ -39,6 +39,19 @@ class CallAudioRouterTests: XCTestCase {
         XCTAssertTrue(CallScreenJavaScriptMessageName.allCasesInjectionScript.contains(CallScreenJavaScriptMessageName.handsetOverlayClass))
     }
     
+    /// Element Call's caller hangs up when its ring's lifetime ends. The build stretches it from 30 s
+    /// to 60 s (Tools/Scripts/patch_element_call_ring_lifetime.sh), leaving time to answer on the Lock
+    /// Screen, unlock and open Clariva.
+    func testTheBundledElementCallRingsForAMinute() throws {
+        let assets = AppSettings().elementCallBaseURL.deletingLastPathComponent().appending(path: "assets")
+        let scripts = try FileManager.default.contentsOfDirectory(at: assets, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "js" }
+        let javaScript = try scripts.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+
+        XCTAssertTrue(javaScript.contains("sender_ts:Date.now(),lifetime:6e4"))
+        XCTAssertFalse(javaScript.contains("sender_ts:Date.now(),lifetime:3e4"))
+    }
+
     func testStoppingTurnsOffTheProximitySensorAndIgnoresLaterChoices() {
         var proximity: [Bool] = []
         let router = CallAudioRouter(isVideoCall: false) { proximity.append($0) }

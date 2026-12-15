@@ -194,4 +194,12 @@ final class WalletAPITests: XCTestCase {
         XCTAssertNil(ClarivaUserLink.userID(from: "https://clarivahub.com/u/alice"))
         XCTAssertNil(ClarivaUserLink.userID(from: "https://matrix.to/#/@a:b.com"))
     }
+    
+    /// A consultant's call to a client is free: joining it from the chat (the consultant already in
+    /// the call) doesn't bill, while a call the client starts (nobody in it yet) does.
+    func testJoiningTheConsultantsCallIsFree() {
+        XCTAssertTrue(CallBillingWatcher.isJoiningPartnersCall(callParticipants: ["@dr:example.com"], partnerID: "@dr:example.com"))
+        XCTAssertFalse(CallBillingWatcher.isJoiningPartnersCall(callParticipants: [], partnerID: "@dr:example.com"))
+        XCTAssertFalse(CallBillingWatcher.isJoiningPartnersCall(callParticipants: ["@client:example.com"], partnerID: "@dr:example.com"))
+    }
 }

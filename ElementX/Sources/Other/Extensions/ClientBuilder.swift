@@ -56,8 +56,11 @@ extension ClientBuilder {
                 .roomKeyRecipientStrategy(strategy: .identityBasedStrategy)
                 .decryptionSettings(decryptionSettings: .init(senderDeviceTrustRequirement: .crossSignedOrLegacy))
         } else {
+            // Clariva: share with all devices. `errorOnVerifiedUserProblem` refuses to send anything
+            // into a room once a verified user has a device that isn't cross-signed, which silently
+            // stopped calls ringing (Element Call's ring couldn't be sent) as well as messages.
             builder = builder
-                .roomKeyRecipientStrategy(strategy: .errorOnVerifiedUserProblem)
+                .roomKeyRecipientStrategy(strategy: .allDevices)
                 .decryptionSettings(decryptionSettings: .init(senderDeviceTrustRequirement: .untrusted))
         }
         
