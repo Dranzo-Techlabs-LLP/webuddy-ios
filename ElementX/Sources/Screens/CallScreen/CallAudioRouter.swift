@@ -43,6 +43,15 @@ final class CallAudioRouter {
     private var isApplying = false
     private var isStopped = false
     
+    /// WebKit reconfigures the session several times in a row as the call's audio starts. Reapplying
+    /// once it has settled, and only so often, keeps the two from undoing each other in a loop.
+    private static let reapplyDelay: Duration = .milliseconds(500)
+    private static let maximumReapplies = 10
+    @CancellableTask private var reapplyTask: Task<Void, Never>?
+    private var reapplyCount = 0
+    /// Set when the router set the session up for the call, to hand it back afterwards.
+    private var categoryBeforeCall: AVAudioSession.Category?
+    
     init(isVideoCall: Bool,
          session: AVAudioSession = .sharedInstance(),
          setProximityMonitoring: @escaping (Bool) -> Void = { UIDevice.current.isProximityMonitoringEnabled = $0 }) {
@@ -68,8 +77,12 @@ final class CallAudioRouter {
     
     func select(_ deviceID: String) {
         guard !isStopped else { return }
-        MXLog.info("Call audio device selected: \(deviceID)")
+        if selectedID != deviceID {
+            MXLog.info("Call audio device selected: \(deviceID)")
+            reapplyCount = 0
+        }
         selectedID = deviceID
+        reapplyTask = nil
         apply()
     }
     
@@ -92,17 +105,28 @@ final class CallAudioRouter {
             return true
         default:
             // WebKit (re)configured the session: put the chosen route back.
-            if !isRouteApplied(selectedID) {
-                apply()
+            if needsReapplying(selectedID) {
+                scheduleReapply()
             }
-            updateProximityMonitoring()
             return false
         }
     }
     
     func stop() {
         isStopped = true
+        reapplyTask = nil
         setProximityMonitoring(false)
+        
+        // Hand the audio back, so that what the call interrupted (e.g. music) can resume.
+        if let categoryBeforeCall {
+            self.categoryBeforeCall = nil
+            do {
+                try session.setCategory(categoryBeforeCall)
+                try session.setActive(false, options: .notifyOthersOnDeactivation)
+            } catch {
+                MXLog.warning("Failed handing back the audio session after the call: \(error)")
+            }
+        }
     }
     
     // MARK: - Private
@@ -117,12 +141,26 @@ final class CallAudioRouter {
         return nil
     }
     
-    private func isRouteApplied(_ deviceID: String) -> Bool {
+    /// Whether the session is no longer set up for the chosen device. For the earpiece, judged by its
+    /// configuration: the route it reports isn't reliable while WebKit plays the call (it said
+    /// "Speaker" while the call was heard in the earpiece).
+    private func needsReapplying(_ deviceID: String) -> Bool {
+        guard session.category == .playAndRecord else { return true }
         let output = session.currentRoute.outputs.first?.portType
         switch deviceID {
-        case Self.earpieceID: return output == .builtInReceiver
-        case Self.speakerID: return output == .builtInSpeaker
-        default: return output.map { Self.externalOutputs.contains($0) } ?? false
+        case Self.earpieceID: return session.mode != .voiceChat || session.categoryOptions.contains(.defaultToSpeaker)
+        case Self.speakerID: return output == .builtInReceiver
+        default: return !(output.map { Self.externalOutputs.contains($0) } ?? false)
+        }
+    }
+    
+    private func scheduleReapply() {
+        guard reapplyCount < Self.maximumReapplies else { return }
+        reapplyTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.reapplyDelay)
+            guard !Task.isCancelled, let self, !isStopped, let selectedID, needsReapplying(selectedID) else { return }
+            reapplyCount += 1
+            apply()
         }
     }
     
@@ -141,6 +179,7 @@ final class CallAudioRouter {
             // calls played on the loudspeaker. Set it up for a call.
             if session.category != .playAndRecord {
                 MXLog.info("Setting up the call's audio session (was \(session.category.rawValue))")
+                categoryBeforeCall = categoryBeforeCall ?? session.category
                 try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
                 try session.setActive(true)
             }
@@ -172,8 +211,9 @@ final class CallAudioRouter {
         }
     }
     
-    /// The screen turns off against the ear only while the earpiece plays the call.
+    /// The screen turns off against the ear only while the earpiece plays the call. By the chosen device,
+    /// as the reported route isn't reliable (see `needsReapplying`).
     private func updateProximityMonitoring() {
-        setProximityMonitoring(!isStopped && session.currentRoute.outputs.first?.portType == .builtInReceiver)
+        setProximityMonitoring(!isStopped && selectedID == Self.earpieceID)
     }
 }

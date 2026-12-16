@@ -60,10 +60,35 @@ class CallAudioRouterTests: XCTestCase {
         try session.setCategory(.soloAmbient)
         defer { try? session.setCategory(.soloAmbient) }
 
-        CallAudioRouter(isVideoCall: true) { _ in }.select(CallAudioRouter.speakerID)
+        let router = CallAudioRouter(isVideoCall: true) { _ in }
+        router.select(CallAudioRouter.speakerID)
 
         XCTAssertEqual(session.category, .playAndRecord)
         XCTAssertEqual(session.mode, .voiceChat)
+
+        router.stop()
+        XCTAssertEqual(session.category, .soloAmbient, "The session should be handed back after the call")
+    }
+
+    /// By the chosen device: while WebKit plays the call, the session reports the loudspeaker even when
+    /// it's heard in the earpiece, which kept the screen on at the ear.
+    func testTheProximitySensorFollowsTheChosenDevice() {
+        defer { try? AVAudioSession.sharedInstance().setCategory(.soloAmbient) }
+        var proximity: Bool?
+        let router = CallAudioRouter(isVideoCall: false) { proximity = $0 }
+
+        router.select(CallAudioRouter.earpieceID)
+        XCTAssertEqual(proximity, true)
+        // Element Call reports the same choice more than once.
+        router.select(CallAudioRouter.earpieceID)
+        XCTAssertEqual(proximity, true)
+
+        router.select(CallAudioRouter.speakerID)
+        XCTAssertEqual(proximity, false)
+
+        router.select(CallAudioRouter.earpieceID)
+        router.stop()
+        XCTAssertEqual(proximity, false)
     }
 
     func testStoppingTurnsOffTheProximitySensorAndIgnoresLaterChoices() {
