@@ -71,6 +71,9 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
     /// Clariva: when the ongoing call started, to tell a late copy of its ring from a new call.
     private var ongoingCallStartDate: Date?
     
+    /// Clariva: when the incoming call started ringing, to tell its event from an earlier call's.
+    private var incomingCallDate: Date?
+    
     /// Clariva: the ringing call's caller, to update CallKit's call screen.
     private var incomingCallerName: String?
     
@@ -250,8 +253,8 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         let dictionary = payload.dictionaryPayload
         let roomID = dictionary[ElementCallServiceNotificationKey.roomID.rawValue] as? String
         let roomDisplayName = dictionary[ElementCallServiceNotificationKey.roomDisplayName.rawValue] as? String
-        // Only a Matrix ring has an event to decline. The Wallet API's ring is cancelled by the
-        // caller leaving the call, which `observeIncomingCall` watches for.
+        // Only a Matrix ring comes with its event, which is needed to decline. For the Wallet API's
+        // ring it's looked up when declining (`findRingEventID`).
         let rtcNotificationID = dictionary[ElementCallServiceNotificationKey.rtcNotifyEventID.rawValue] as? String
         // A Date from the NSE; epoch milliseconds from the Wallet API's JSON.
         let expirationDate = (dictionary[ElementCallServiceNotificationKey.expirationDate.rawValue] as? Date)
@@ -317,6 +320,7 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
 
         let callID = CallID(callKitID: UUID(), roomID: roomID, rtcNotificationID: rtcNotificationID)
         incomingRoomCallStarted = false
+        incomingCallDate = nowDate
         incomingCallerName = roomDisplayName
         liveCallKitID = callID.callKitID
         incomingCallID = callID
@@ -528,8 +532,9 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
 
         // Only the call CallKit ends: with two calls, "End & Accept" ends the other one.
         if let incomingCallID, incomingCallID.callKitID == action.callUUID {
+            let ringDate = incomingCallDate ?? timeProvider.now()
             Task {
-                await sendDeclineCallEvent(incomingCallID)
+                await sendDeclineCallEvent(incomingCallID, ringDate: ringDate)
             }
             endUnansweredCallTask?.cancel()
             endAbandonedCallTask?.cancel()
@@ -646,10 +651,17 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
         ongoingCallID = nil
     }
     
-    private func sendDeclineCallEvent(_ incomingCallID: CallID) async {
-        guard let rtcNotificationID = incomingCallID.rtcNotificationID else {
-            MXLog.info("No rtc notification event to decline.")
-            return
+    /// Tells the caller that the call was declined, so that their app stops calling.
+    @MainActor
+    private func sendDeclineCallEvent(_ incomingCallID: CallID, ringDate: Date) async {
+        // Declining on the Lock Screen leaves Clariva in the background, where iOS would suspend it
+        // before the caller is told.
+        let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Decline call")
+        defer { UIApplication.shared.endBackgroundTask(backgroundTask) }
+        
+        // A push that launched Clariva rings before the session is restored.
+        for _ in 0..<40 where clientProxy == nil {
+            try? await timeProvider.clock.sleep(for: .milliseconds(250))
         }
         
         guard let clientProxy else {
@@ -662,8 +674,70 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, PKPushRegistryDe
             return
         }
         
-        _ = await roomProxy.declineCall(notificationID: rtcNotificationID)
+        var rtcNotificationID = incomingCallID.rtcNotificationID
+        if rtcNotificationID == nil {
+            rtcNotificationID = await findRingEventID(roomProxy: roomProxy, ringDate: ringDate)
+        }
+        
+        guard let rtcNotificationID else {
+            MXLog.warning("No rtc notification event to decline.")
+            return
+        }
+        
+        switch await roomProxy.declineCall(notificationID: rtcNotificationID) {
+        case .success:
+            MXLog.info("Declined the call, rtc notification \(rtcNotificationID).")
+        case .failure(let error):
+            MXLog.error("Failed declining the call: \(error)")
+        }
     }
+    
+    /// Finds the Matrix event of a call that the Wallet API rang for, whose push doesn't have it.
+    ///
+    /// The Wallet API rings as soon as the caller taps and their Element Call sends the event a few
+    /// seconds later, once it has joined. So a quick decline waits for it, at most 15 seconds.
+    @MainActor
+    private func findRingEventID(roomProxy: JoinedRoomProxyProtocol, ringDate: Date) async -> String? {
+        // Without this the live timeline has no items when the room isn't open.
+        await roomProxy.subscribeForUpdates()
+        
+        for _ in 0..<60 {
+            let rings = Self.receivedRings(in: roomProxy.timeline.timelineItemProvider.itemProxies)
+            if let eventID = Self.ringEventID(in: rings, ringDate: ringDate) {
+                return eventID
+            }
+            try? await timeProvider.clock.sleep(for: .milliseconds(250))
+        }
+        return nil
+    }
+    
+    struct ReceivedRing: Equatable {
+        let eventID: String
+        let date: Date
+    }
+    
+    private static func receivedRings(in items: [TimelineItemProxy]) -> [ReceivedRing] {
+        items.compactMap { itemProxy in
+            guard case let .event(eventItemProxy) = itemProxy,
+                  !eventItemProxy.isOwn,
+                  case .rtcNotification = eventItemProxy.content,
+                  case let .eventId(eventID) = eventItemProxy.item.eventOrTransactionId else {
+                return nil
+            }
+            return ReceivedRing(eventID: eventID, date: eventItemProxy.timestamp)
+        }
+    }
+    
+    /// The latest ring, unless it's from before this call: declining an earlier call's wouldn't reach
+    /// the caller. The push may have taken a while or the clocks may differ, hence the leeway.
+    static func ringEventID(in rings: [ReceivedRing], ringDate: Date) -> String? {
+        rings
+            .filter { $0.date > ringDate.addingTimeInterval(-ringDateLeeway) }
+            .max { $0.date < $1.date }?
+            .eventID
+    }
+    
+    static let ringDateLeeway: TimeInterval = 10
     
     private func observeIncomingCall() async {
         incomingCallRoomInfoCancellable = nil

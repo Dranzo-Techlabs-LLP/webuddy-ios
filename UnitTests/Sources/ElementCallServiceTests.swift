@@ -440,6 +440,22 @@ class ElementCallServiceTests: XCTestCase {
         XCTAssertEqual(callProvider.reportNewIncomingCallWithUpdateCompletionCallsCount, reportsBefore + 1)
     }
     
+    /// The Wallet API's ring comes without its Matrix event, which is looked up to decline the call.
+    func testTheDeclinedRingIsThisCallsLatest() {
+        let ringDate = Date()
+        let previousCall = ElementCallService.ReceivedRing(eventID: "$previous", date: ringDate.addingTimeInterval(-30))
+        let thisCall = ElementCallService.ReceivedRing(eventID: "$this", date: ringDate.addingTimeInterval(4))
+        
+        XCTAssertEqual(ElementCallService.ringEventID(in: [previousCall, thisCall], ringDate: ringDate), "$this")
+        // Quickly declined, before the caller's event arrived: keep waiting for it.
+        XCTAssertNil(ElementCallService.ringEventID(in: [previousCall], ringDate: ringDate))
+        XCTAssertNil(ElementCallService.ringEventID(in: [], ringDate: ringDate))
+        
+        // The push took a few seconds to arrive.
+        let earlierRing = ElementCallService.ReceivedRing(eventID: "$this", date: ringDate.addingTimeInterval(-5))
+        XCTAssertEqual(ElementCallService.ringEventID(in: [earlierRing], ringDate: ringDate), "$this")
+    }
+    
     private func setupService(roomCallType: String? = nil, applicationState: UIApplication.State = .active) {
         pushRegistry = PKPushRegistry(queue: nil)
         callProvider = CXProviderMock(.init())

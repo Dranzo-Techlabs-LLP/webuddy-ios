@@ -51,6 +51,9 @@ class CallAudioRouterTests: XCTestCase {
 
         XCTAssertTrue(javaScript.contains("sender_ts:Date.now(),lifetime:6e4"))
         XCTAssertFalse(javaScript.contains("sender_ts:Date.now(),lifetime:3e4"))
+        // The same script caps the wait for the leave sound, which could keep the call screen open.
+        XCTAssertTrue(javaScript.contains("await Promise.race([n,new Promise(e=>setTimeout(e,2e3))]);try{await t.api.transport.send(Ri.HangupCall,{})}"))
+        XCTAssertFalse(javaScript.contains("await n;try{await t.api.transport.send(Ri.HangupCall,{})}"))
     }
 
     /// WebKit runs the call's audio in its own process and leaves this app's session in its default
